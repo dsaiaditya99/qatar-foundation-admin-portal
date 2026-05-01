@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+admin_portal.db
+.venv/
+.tmp/
+manual_tmp/

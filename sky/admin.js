@@ -1,4 +1,19 @@
 const captchas = { login:'', signup:'', forgot:'' };
+let currentAdmin = null;
+let opportunities = [];
+let editingOpportunityId = null;
+
+async function apiRequest(url, options = {}) {
+    const response = await fetch(url, {
+        headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+        credentials: 'same-origin',
+        ...options
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.error || 'Something went wrong');
+    return data;
+}
+
 function generateCaptcha(type) {
     const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789';
     let code = '';
@@ -66,24 +81,31 @@ function checkStrength(val) {
 }
 
 // ===== SHOW DASHBOARD =====
-function showDashboard(email) {
+function showDashboard(admin) {
+    currentAdmin = admin;
     document.getElementById('authWrapper').style.display = 'none';
     document.getElementById('dashboardWrapper').classList.add('active');
     document.body.style.alignItems = 'stretch';
 
     // Personalize
-    const name = email.split('@')[0];
-    const displayName = name.charAt(0).toUpperCase() + name.slice(1);
+    const displayName = admin.full_name || admin.email.split('@')[0];
     document.getElementById('dashName').textContent = displayName;
-    document.getElementById('dashAvatar').textContent = displayName.substring(0, 2).toUpperCase();
+    document.getElementById('dashAvatar').textContent = displayName.split(' ').map(part => part[0]).join('').substring(0, 2).toUpperCase();
 
     // Show menu toggle on mobile
     if (window.innerWidth <= 768) {
         document.getElementById('menuToggle').style.display = 'flex';
     }
+
+    loadOpportunities();
 }
 
-function handleLogout() {
+async function handleLogout() {
+    try {
+        await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch (err) {}
+    currentAdmin = null;
+    opportunities = [];
     document.getElementById('dashboardWrapper').classList.remove('active');
     document.getElementById('authWrapper').style.display = 'flex';
     document.body.style.alignItems = '';
@@ -117,6 +139,7 @@ document.querySelectorAll('.nav-item[data-page]').forEach(item => {
         } else if (page === 'opportunity') {
             document.getElementById('opportunitySection').classList.add('active');
             document.getElementById('pageTitle').textContent = 'Opportunity Management';
+            loadOpportunities();
         } else if (page === 'reports') {
             document.getElementById('reportsSection').classList.add('active');
             document.getElementById('pageTitle').textContent = 'Reports and Analytics';
@@ -244,18 +267,18 @@ document.getElementById('courseModal').addEventListener('click', function(e) {
 });
 
 // ===== OPPORTUNITY DETAILS MODAL =====
-function openOpportunityDetails(title, details) {
-    document.getElementById('opportunityDetailTitle').textContent = title;
-    document.getElementById('opportunityDetailDuration').textContent = details.duration;
-    document.getElementById('opportunityDetailStartDate').textContent = details.startDate;
-    document.getElementById('opportunityDetailApplicants').textContent = details.applicants;
-    document.getElementById('opportunityDetailDescription').textContent = details.description;
-    document.getElementById('opportunityDetailFuture').textContent = details.futureOpportunities;
-    document.getElementById('opportunityDetailPrereqs').textContent = details.prerequisites;
+function openOpportunityDetails(opportunity) {
+    document.getElementById('opportunityDetailTitle').textContent = opportunity.name;
+    document.getElementById('opportunityDetailDuration').textContent = opportunity.duration;
+    document.getElementById('opportunityDetailStartDate').textContent = opportunity.start_date;
+    document.getElementById('opportunityDetailApplicants').textContent = opportunity.max_applicants || 'Not specified';
+    document.getElementById('opportunityDetailDescription').textContent = opportunity.description;
+    document.getElementById('opportunityDetailFuture').textContent = opportunity.future_opportunities;
+    document.getElementById('opportunityDetailPrereqs').textContent = 'Category: ' + opportunity.category;
     
     const skillsContainer = document.getElementById('opportunityDetailSkills');
     skillsContainer.innerHTML = '';
-    details.skills.forEach(skill => {
+    opportunity.skills.forEach(skill => {
         const tag = document.createElement('span');
         tag.className = 'skill-tag';
         tag.textContent = skill;
@@ -313,12 +336,27 @@ document.getElementById('collaboratorCoursesModal').addEventListener('click', fu
 });
 
 // ===== OPPORTUNITY MODAL =====
-function openOpportunityModal() {
+function openOpportunityModal(opportunity = null) {
+    editingOpportunityId = opportunity ? opportunity.id : null;
+    document.getElementById('opportunityModalTitle').textContent = opportunity ? 'Edit Opportunity' : 'Add New Opportunity';
+    document.getElementById('opportunitySubmitBtn').textContent = opportunity ? 'Update Opportunity' : 'Create Opportunity';
+    document.getElementById('opportunityForm').reset();
+    if (opportunity) {
+        document.getElementById('oppName').value = opportunity.name;
+        document.getElementById('oppDuration').value = opportunity.duration;
+        document.getElementById('oppStartDate').value = opportunity.start_date;
+        document.getElementById('oppDescription').value = opportunity.description;
+        document.getElementById('oppSkills').value = opportunity.skills.join(', ');
+        document.getElementById('oppCategory').value = opportunity.category;
+        document.getElementById('oppFuture').value = opportunity.future_opportunities;
+        document.getElementById('oppMaxApplicants').value = opportunity.max_applicants || '';
+    }
     document.getElementById('opportunityModal').classList.add('active');
 }
 
 function closeOpportunityModal() {
     document.getElementById('opportunityModal').classList.remove('active');
+    editingOpportunityId = null;
 }
 
 // Close modal when clicking outside
@@ -328,93 +366,123 @@ document.getElementById('opportunityModal').addEventListener('click', function(e
     }
 });
 
+async function loadOpportunities() {
+    if (!currentAdmin) return;
+    try {
+        const data = await apiRequest('/api/opportunities');
+        opportunities = data.opportunities || [];
+        renderOpportunities();
+    } catch (err) {
+        showToast(err.message);
+    }
+}
+
+function renderOpportunities() {
+    const grid = document.getElementById('opportunitiesGrid') || document.querySelector('.opportunities-grid');
+    if (!grid) return;
+    grid.innerHTML = '';
+
+    if (opportunities.length === 0) {
+        const empty = document.createElement('div');
+        empty.className = 'opportunity-card';
+        empty.innerHTML = '<p class="opportunity-description" style="margin-bottom:0;">No opportunities have been created yet.</p>';
+        grid.appendChild(empty);
+        return;
+    }
+
+    opportunities.forEach(opportunity => {
+        const card = document.createElement('div');
+        card.className = 'opportunity-card';
+        card.innerHTML = `
+            <div class="opportunity-card-header">
+                <h5>${escapeHtml(opportunity.name)}</h5>
+                <div class="course-category">${escapeHtml(opportunity.category)}</div>
+                <div class="opportunity-meta">
+                    <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>${escapeHtml(opportunity.duration)}</span>
+                    <span><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>${escapeHtml(opportunity.start_date)}</span>
+                </div>
+            </div>
+            <p class="opportunity-description">${escapeHtml(opportunity.description)}</p>
+            <div class="opportunity-skills">
+                <div class="opportunity-skills-label">Skills You'll Gain</div>
+                <div class="skills-tags">
+                    ${opportunity.skills.map(skill => `<span class="skill-tag">${escapeHtml(skill)}</span>`).join('')}
+                </div>
+            </div>
+            <div class="opportunity-footer" style="gap: 8px; flex-wrap: wrap;">
+                <span class="applicants-count">${opportunity.max_applicants ? escapeHtml(opportunity.max_applicants) + ' max applicants' : 'No applicant limit'}</span>
+                <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                    <button class="view-course-btn details-btn" style="width: auto; padding: 8px 16px;">View Details</button>
+                    <button class="view-course-btn edit-btn" style="width: auto; padding: 8px 16px;">Edit</button>
+                    <button class="modal-action-btn reject delete-btn" style="padding: 8px 16px;">Delete</button>
+                </div>
+            </div>
+        `;
+        card.querySelector('.details-btn').addEventListener('click', () => openOpportunityDetails(opportunity));
+        card.querySelector('.edit-btn').addEventListener('click', () => openOpportunityModal(opportunity));
+        card.querySelector('.delete-btn').addEventListener('click', () => deleteOpportunity(opportunity.id));
+        grid.appendChild(card);
+    });
+}
+
+async function deleteOpportunity(id) {
+    if (!confirm('Are you sure you want to delete this opportunity?')) return;
+    try {
+        await apiRequest(`/api/opportunities/${id}`, { method: 'DELETE' });
+        opportunities = opportunities.filter(opportunity => opportunity.id !== id);
+        renderOpportunities();
+        showToast('Opportunity deleted successfully!');
+    } catch (err) {
+        showToast(err.message);
+    }
+}
+
 // Handle opportunity form submission
-        document.getElementById('opportunityForm').addEventListener('submit', function(e) {
-            e.preventDefault();
+document.getElementById('opportunityForm').addEventListener('submit', async function(e) {
+    e.preventDefault();
 
-            // collect values
-            const name = document.getElementById('oppName').value.trim();
-            const duration = document.getElementById('oppDuration').value.trim();
-            const startDate = document.getElementById('oppStartDate').value;
-            const description = document.getElementById('oppDescription').value.trim();
-            const skillsRaw = document.getElementById('oppSkills').value.trim();
-            const category = document.getElementById('oppCategory').value;
-            const futureOpportunities = document.getElementById('oppFuture').value.trim();
-            const maxApplicants = document.getElementById('oppMaxApplicants').value.trim();
+    const payload = {
+        name: document.getElementById('oppName').value.trim(),
+        duration: document.getElementById('oppDuration').value.trim(),
+        start_date: document.getElementById('oppStartDate').value,
+        description: document.getElementById('oppDescription').value.trim(),
+        skills: document.getElementById('oppSkills').value.trim(),
+        category: document.getElementById('oppCategory').value,
+        future_opportunities: document.getElementById('oppFuture').value.trim(),
+        max_applicants: document.getElementById('oppMaxApplicants').value.trim()
+    };
 
-            // basic validation
-            if (!name || !duration || !startDate || !description || !skillsRaw || !category || !futureOpportunities) {
-                showToast('Please fill all required fields');
-                return;
-            }
+    if (!payload.name || !payload.duration || !payload.start_date || !payload.description || !payload.skills || !payload.category || !payload.future_opportunities) {
+        showToast('Please fill all required fields');
+        return;
+    }
 
-            // parse skills
-            const skills = skillsRaw.split(',').map(s => s.trim()).filter(Boolean);
+    try {
+        const url = editingOpportunityId ? `/api/opportunities/${editingOpportunityId}` : '/api/opportunities';
+        const method = editingOpportunityId ? 'PUT' : 'POST';
+        const data = await apiRequest(url, { method, body: JSON.stringify(payload) });
+        const saved = data.opportunity;
+        const existingIndex = opportunities.findIndex(opportunity => opportunity.id === saved.id);
+        if (existingIndex >= 0) opportunities[existingIndex] = saved;
+        else opportunities.unshift(saved);
+        renderOpportunities();
+        showToast(editingOpportunityId ? 'Opportunity updated successfully!' : 'Opportunity created successfully!');
+        closeOpportunityModal();
+        this.reset();
+    } catch (err) {
+        showToast(err.message);
+    }
+});
 
-            // create opportunity card element
-            const card = document.createElement('div');
-            card.className = 'opportunity-card';
-
-            // header and meta
-            const headerHtml = `
-                <div class="opportunity-card-header">
-                    <h5>${escapeHtml(name)}</h5>
-                    <div class="opportunity-meta">
-                        <span><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>${escapeHtml(duration)}</span>
-                        <span><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/></svg>${escapeHtml(startDate)}</span>
-                    </div>
-                </div>
-                <p class="opportunity-description">${escapeHtml(description)}</p>
-            `;
-
-            // skills tags
-            const skillsHtml = `<div class="opportunity-skills"><div class="opportunity-skills-label">Skills You'll Gain</div><div class="skills-tags">
-                ${skills.map(s => `<span class="skill-tag">${escapeHtml(s)}</span>`).join('')}
-            </div></div>`;
-
-            // footer
-            const applicantsCount = maxApplicants ? `${parseInt(maxApplicants,10)} applicants` : '0 applicants';
-            const footerHtml = `
-                <div class="opportunity-footer">
-                    <span class="applicants-count">${escapeHtml(applicantsCount)}</span>
-                    <button class="view-course-btn" style="width: auto; padding: 8px 16px;">View Details</button>
-                </div>
-            `;
-
-            card.innerHTML = headerHtml + skillsHtml + footerHtml;
-
-            // wire up the View Details button to open details modal
-            const viewBtn = card.querySelector('.view-course-btn');
-            viewBtn.addEventListener('click', function() {
-                openOpportunityDetails(name, {
-                    duration: duration,
-                    startDate: startDate,
-                    description: description,
-                    skills: skills,
-                    applicants: maxApplicants ? parseInt(maxApplicants,10) : 0,
-                    futureOpportunities: futureOpportunities,
-                    prerequisites: ''
-                });
-            });
-
-            // append to grid
-            const grid = document.querySelector('.opportunities-grid');
-            if (grid) grid.appendChild(card);
-
-            showToast('Opportunity created successfully!');
-            closeOpportunityModal();
-            this.reset();
-        });
-
-        // small helper to avoid HTML injection when inserting text
-        function escapeHtml(str) {
-            return String(str)
-                .replace(/&/g, '&amp;')
-                .replace(/</g, '&lt;')
-                .replace(/>/g, '&gt;')
-                .replace(/"/g, '&quot;')
-                .replace(/'/g, '&#39;');
-        }
+// small helper to avoid HTML injection when inserting text
+function escapeHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 // ===== QUICK ADD STUDENT MODAL =====
 function openQuickAddModal() {
@@ -632,13 +700,14 @@ function filterVerifiers() {
 }
 
 // ===== LOGIN =====
-document.getElementById('loginForm').addEventListener('submit', function(e) {
+document.getElementById('loginForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     clearAllErrors('loginForm');
     let valid = true;
     const email = document.getElementById('loginEmail').value.trim();
     const password = document.getElementById('loginPassword').value.trim();
     const captchaInput = document.getElementById('loginCaptchaInput').value.trim();
+    const remember = document.getElementById('rememberMe').checked;
 
     if (!email || !isValidEmail(email)) { showError('loginEmailErr'); document.getElementById('loginEmail').classList.add('error'); valid = false; }
     if (!password) { showError('loginPasswordErr','Please enter your password'); document.getElementById('loginPassword').classList.add('error'); valid = false; }
@@ -647,13 +716,25 @@ document.getElementById('loginForm').addEventListener('submit', function(e) {
 
     if (!valid) { shakeForm('loginForm'); return; }
 
-    showToast('Login successful! Redirecting...');
-    setTimeout(() => showDashboard(email), 1200);
-    generateCaptcha('login');
+    try {
+        const data = await apiRequest('/api/auth/login', {
+            method: 'POST',
+            body: JSON.stringify({ email, password, remember })
+        });
+        showToast('Login successful! Redirecting...');
+        generateCaptcha('login');
+        setTimeout(() => showDashboard(data.admin), 600);
+    } catch (err) {
+        showError('loginPasswordErr', 'Invalid email or password');
+        document.getElementById('loginPassword').classList.add('error');
+        shakeForm('loginForm');
+        showToast('Invalid email or password');
+        generateCaptcha('login');
+    }
 });
 
 // ===== SIGNUP =====
-document.getElementById('signupForm').addEventListener('submit', function(e) {
+document.getElementById('signupForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     clearAllErrors('signupForm');
     let valid = true;
@@ -671,14 +752,29 @@ document.getElementById('signupForm').addEventListener('submit', function(e) {
     else if (captchaInput !== captchas.signup) { showError('signupCaptchaErr','Captcha does not match.'); valid = false; generateCaptcha('signup'); }
 
     if (!valid) { shakeForm('signupForm'); return; }
-    showToast('Account created successfully!');
-    generateCaptcha('signup');
-    this.reset(); checkStrength('');
-    setTimeout(() => showPage('loginPage'), 1500);
+    try {
+        await apiRequest('/api/auth/signup', {
+            method: 'POST',
+            body: JSON.stringify({
+                full_name: name,
+                email,
+                password,
+                confirm_password: confirmPassword
+            })
+        });
+        showToast('Account created successfully!');
+        generateCaptcha('signup');
+        this.reset(); checkStrength('');
+        setTimeout(() => showPage('loginPage'), 1000);
+    } catch (err) {
+        showError('signupEmailErr', err.message);
+        document.getElementById('signupEmail').classList.add('error');
+        shakeForm('signupForm');
+    }
 });
 
 // ===== FORGOT =====
-document.getElementById('forgotForm').addEventListener('submit', function(e) {
+document.getElementById('forgotForm').addEventListener('submit', async function(e) {
     e.preventDefault();
     clearAllErrors('forgotForm');
     let valid = true;
@@ -690,9 +786,17 @@ document.getElementById('forgotForm').addEventListener('submit', function(e) {
     else if (captchaInput !== captchas.forgot) { showError('forgotCaptchaErr','Captcha does not match.'); valid = false; generateCaptcha('forgot'); }
 
     if (!valid) { shakeForm('forgotForm'); return; }
-    showToast('Reset link sent to your email!');
-    generateCaptcha('forgot');
-    this.reset();
+    try {
+        const data = await apiRequest('/api/auth/forgot-password', {
+            method: 'POST',
+            body: JSON.stringify({ email })
+        });
+        showToast(data.message || 'If an account exists for that email, a password reset link has been generated.');
+        generateCaptcha('forgot');
+        this.reset();
+    } catch (err) {
+        showToast(err.message);
+    }
 });
 
 // Clear errors on input
@@ -708,4 +812,11 @@ document.querySelectorAll('input').forEach(input => {
 window.addEventListener('resize', () => {
     const toggle = document.getElementById('menuToggle');
     if (toggle) toggle.style.display = window.innerWidth <= 768 ? 'flex' : 'none';
+});
+
+document.addEventListener('DOMContentLoaded', async () => {
+    try {
+        const data = await apiRequest('/api/auth/me');
+        if (data.authenticated) showDashboard(data.admin);
+    } catch (err) {}
 });
